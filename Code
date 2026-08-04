@@ -1,0 +1,879 @@
+import { useState, useEffect, useRef } from "react";
+import {
+  LayoutDashboard, ListChecks, CalendarDays, Users, GraduationCap, Upload,
+  Plus, Trash2, Check, Clock, MapPin, X, ChevronLeft, ChevronRight,
+  Loader2, FileText, AlertCircle, Pencil, CheckCircle2, Circle, Link2, StickyNote
+} from "lucide-react";
+
+// ---------- palette / tokens ----------
+const C = {
+  bg: "#12161D",
+  panel: "#1A2029",
+  panelAlt: "#212836",
+  border: "#2A3140",
+  borderLight: "#363F52",
+  text: "#ECEAE4",
+  muted: "#8B93A3",
+  mutedDark: "#5C6478",
+  amber: "#E8A33D",
+  amberDim: "#3A2E17",
+  blue: "#6E9BD6",
+  blueDim: "#1E2A3B",
+  red: "#D0554A",
+  redDim: "#3A2220",
+  green: "#8CB588",
+  greenDim: "#232C21",
+};
+const serif = "'Iowan Old Style','Palatino Linotype',Georgia,serif";
+const mono = "ui-monospace,'SF Mono',Menlo,monospace";
+
+const NAV = [
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "planner", label: "Planner", icon: ListChecks },
+  { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "meetings", label: "Meetings", icon: Users },
+  { id: "exams", label: "Exams", icon: GraduationCap },
+  { id: "import", label: "Import PDF", icon: Upload },
+];
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const pad = (n) => String(n).padStart(2, "0");
+const dISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+
+function fmtDateLong(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${WEEKDAYS[dt.getDay()]}, ${MONTHS[m - 1]} ${d}`;
+}
+function fmtTime(t) {
+  if (!t) return "";
+  const [h, m] = t.split(":").map(Number);
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${pad(m)} ${ampm}`;
+}
+function daysUntil(iso) {
+  if (!iso) return null;
+  const [y, m, d] = iso.split("-").map(Number);
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  target.setHours(0, 0, 0, 0);
+  return Math.round((target - now) / 86400000);
+}
+function startOfWeek(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const day = dt.getDay();
+  const diff = day === 0 ? -6 : 1 - day; // Monday start
+  dt.setDate(dt.getDate() + diff);
+  return dt;
+}
+function monthMatrix(year, month) {
+  const first = new Date(year, month, 1);
+  const startDay = first.getDay() === 0 ? 6 : first.getDay() - 1; // Monday-first
+  const gridStart = new Date(year, month, 1 - startDay);
+  const weeks = [];
+  let cur = new Date(gridStart);
+  for (let w = 0; w < 6; w++) {
+    const week = [];
+    for (let i = 0; i < 7; i++) {
+      week.push(new Date(cur));
+      cur.setDate(cur.getDate() + 1);
+    }
+    weeks.push(week);
+  }
+  return weeks;
+}
+
+const DEFAULT_DATA = { tasks: [], meetings: [], exams: [] };
+
+// ---------- small UI atoms ----------
+function Btn({ children, onClick, variant = "solid", color = C.amber, style, ...rest }) {
+  const base = {
+    display: "inline-flex", alignItems: "center", gap: 6,
+    fontSize: 13, fontWeight: 600, padding: "8px 14px", borderRadius: 8,
+    cursor: "pointer", border: "1px solid transparent", transition: "opacity .15s",
+    fontFamily: "inherit",
+  };
+  const styles = variant === "solid"
+    ? { ...base, background: color, color: "#161616" }
+    : variant === "outline"
+    ? { ...base, background: "transparent", color: color, border: `1px solid ${color}55` }
+    : { ...base, background: "transparent", color: C.muted };
+  return (
+    <button onClick={onClick} style={{ ...styles, ...style }} onMouseEnter={(e)=>e.currentTarget.style.opacity=0.8} onMouseLeave={(e)=>e.currentTarget.style.opacity=1} {...rest}>
+      {children}
+    </button>
+  );
+}
+function Input({ label, ...props }) {
+  return (
+    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: C.muted, flex: 1 }}>
+      {label}
+      <input
+        {...props}
+        style={{
+          background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 7,
+          padding: "8px 10px", color: C.text, fontSize: 13.5, fontFamily: "inherit", outline: "none",
+        }}
+      />
+    </label>
+  );
+}
+function Select({ label, children, ...props }) {
+  return (
+    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: C.muted, flex: 1 }}>
+      {label}
+      <select {...props} style={{ background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 7, padding: "8px 10px", color: C.text, fontSize: 13.5, fontFamily: "inherit", outline: "none" }}>
+        {children}
+      </select>
+    </label>
+  );
+}
+function Pill({ children, color }) {
+  return (
+    <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 20, background: color + "22", color, letterSpacing: 0.3 }}>
+      {children}
+    </span>
+  );
+}
+function Card({ children, style }) {
+  return <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 12, padding: 16, ...style }}>{children}</div>;
+}
+function Empty({ icon: Icon, title, hint }) {
+  return (
+    <div style={{ textAlign: "center", padding: "40px 20px", color: C.mutedDark }}>
+      <Icon size={28} style={{ margin: "0 auto 10px", opacity: 0.6 }} />
+      <div style={{ fontSize: 14, color: C.muted, fontWeight: 600 }}>{title}</div>
+      <div style={{ fontSize: 12.5, marginTop: 4 }}>{hint}</div>
+    </div>
+  );
+}
+
+// ---------- App ----------
+export default function App() {
+  const [data, setData] = useState(DEFAULT_DATA);
+  const [loaded, setLoaded] = useState(false);
+  const [tab, setTab] = useState("dashboard");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get("app-data", false);
+        if (res && res.value) setData(JSON.parse(res.value));
+      } catch (e) { /* no data yet */ }
+      setLoaded(true);
+    })();
+  }, []);
+
+  const persist = (next) => {
+    setData(next);
+    window.storage.set("app-data", JSON.stringify(next), false).catch(() => {});
+  };
+
+  const addTask = (t) => persist({ ...data, tasks: [...data.tasks, { id: uid(), done: false, priority: "med", ...t }] });
+  const updateTask = (id, patch) => persist({ ...data, tasks: data.tasks.map(t => t.id === id ? { ...t, ...patch } : t) });
+  const deleteTask = (id) => persist({ ...data, tasks: data.tasks.filter(t => t.id !== id) });
+
+  const addMeeting = (m) => persist({ ...data, meetings: [...data.meetings, { id: uid(), ...m }] });
+  const updateMeeting = (id, patch) => persist({ ...data, meetings: data.meetings.map(m => m.id === id ? { ...m, ...patch } : m) });
+  const deleteMeeting = (id) => persist({ ...data, meetings: data.meetings.filter(m => m.id !== id) });
+
+  const addExam = (x) => persist({ ...data, exams: [...data.exams, { id: uid(), checklist: [], ...x }] });
+  const updateExam = (id, patch) => persist({ ...data, exams: data.exams.map(x => x.id === id ? { ...x, ...patch } : x) });
+  const deleteExam = (id) => persist({ ...data, exams: data.exams.filter(x => x.id !== id) });
+
+  const bulkImport = (items) => {
+    let next = { ...data };
+    items.forEach((it) => {
+      if (it.type === "exam") next.exams = [...next.exams, { id: uid(), subject: it.title, date: it.date, time: it.time, location: it.location, notes: it.notes, checklist: [] }];
+      else if (it.type === "meeting") next.meetings = [...next.meetings, { id: uid(), title: it.title, date: it.date, time: it.time, location: it.location, notes: it.notes }];
+      else next.tasks = [...next.tasks, { id: uid(), title: it.title, date: it.date, done: false, priority: "med", notes: it.notes }];
+    });
+    persist(next);
+  };
+
+  if (!loaded) {
+    return (
+      <div style={{ background: C.bg, height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", color: C.muted, fontFamily: "system-ui" }}>
+        <Loader2 className="animate-spin" size={22} style={{ marginRight: 8 }} /> Loading Almanac…
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ background: C.bg, minHeight: "100vh", color: C.text, fontFamily: "system-ui,-apple-system,'Segoe UI',sans-serif", display: "flex" }}>
+      <style>{`
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .animate-spin { animation: spin 1s linear infinite; }
+        ::selection { background: ${C.amber}55; }
+        input:focus, select:focus, textarea:focus { border-color: ${C.amber}88 !important; }
+        * { box-sizing: border-box; }
+      `}</style>
+
+      {/* Sidebar */}
+      <div style={{ width: 220, minWidth: 220, borderRight: `1px solid ${C.border}`, padding: "22px 14px", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ padding: "0 8px 22px" }}>
+          <div style={{ fontFamily: serif, fontSize: 22, letterSpacing: 0.3 }}>Almanac</div>
+          <div style={{ fontSize: 11, color: C.mutedDark, marginTop: 2 }}>Your term, mapped.</div>
+        </div>
+        {NAV.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <button key={id} onClick={() => setTab(id)} style={{
+              display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: 8,
+              background: active ? C.panelAlt : "transparent", color: active ? C.text : C.muted,
+              border: "none", cursor: "pointer", fontSize: 13.5, fontWeight: active ? 700 : 500,
+              fontFamily: "inherit", textAlign: "left",
+            }}>
+              <Icon size={16} color={active ? C.amber : C.mutedDark} />
+              {label}
+            </button>
+          );
+        })}
+        <div style={{ marginTop: "auto", padding: "14px 10px 0", borderTop: `1px solid ${C.border}`, fontSize: 11, color: C.mutedDark }}>
+          {fmtDateLong(todayISO())}
+        </div>
+      </div>
+
+      {/* Main */}
+      <div style={{ flex: 1, padding: "28px 36px", maxWidth: 1100, margin: "0 auto", width: "100%" }}>
+        {tab === "dashboard" && <Dashboard data={data} addTask={addTask} updateTask={updateTask} deleteTask={deleteTask} />}
+        {tab === "planner" && <Planner data={data} addTask={addTask} updateTask={updateTask} deleteTask={deleteTask} />}
+        {tab === "calendar" && <CalendarView data={data} />}
+        {tab === "meetings" && <Meetings data={data} addMeeting={addMeeting} updateMeeting={updateMeeting} deleteMeeting={deleteMeeting} />}
+        {tab === "exams" && <Exams data={data} addExam={addExam} updateExam={updateExam} deleteExam={deleteExam} />}
+        {tab === "import" && <ImportPDF bulkImport={bulkImport} />}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Dashboard ----------
+function Dashboard({ data, addTask, updateTask, deleteTask }) {
+  const today = todayISO();
+  const [newTask, setNewTask] = useState("");
+  const todaysMeetings = data.meetings.filter(m => m.date === today).sort((a,b)=>(a.time||"").localeCompare(b.time||""));
+  const todaysTasks = data.tasks.filter(t => t.date === today);
+  const upcomingExams = [...data.exams].filter(x => daysUntil(x.date) >= 0).sort((a,b)=>a.date.localeCompare(b.date));
+  const nextExam = upcomingExams[0];
+
+  const spineStart = 7 * 60, spineEnd = 22 * 60;
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const nowPct = ((nowMin - spineStart) / (spineEnd - spineStart)) * 100;
+
+  const timedItems = [
+    ...todaysMeetings.filter(m=>m.time).map(m => ({ ...m, kind: "meeting", label: m.title })),
+    ...data.exams.filter(x => x.date === today && x.time).map(x => ({ ...x, kind: "exam", label: x.subject })),
+  ];
+
+  return (
+    <div>
+      <h1 style={{ fontFamily: serif, fontSize: 28, margin: 0 }}>Good day.</h1>
+      <div style={{ color: C.muted, fontSize: 14, marginTop: 4 }}>{fmtDateLong(today)}</div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "3fr 2fr", gap: 20, marginTop: 24 }}>
+        {/* day spine */}
+        <Card style={{ minHeight: 420 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: C.muted, marginBottom: 14, textTransform: "uppercase", letterSpacing: 0.6 }}>Today's spine</div>
+          <div style={{ position: "relative", display: "flex", gap: 12 }}>
+            <div style={{ position: "relative", width: 46, flexShrink: 0, height: 360 }}>
+              {Array.from({ length: 16 }).map((_, i) => {
+                const hr = 7 + i;
+                return (
+                  <div key={i} style={{ position: "absolute", top: `${(i / 15) * 100}%`, fontSize: 10.5, color: C.mutedDark, fontFamily: mono, transform: "translateY(-50%)" }}>
+                    {hr > 12 ? hr - 12 : hr}{hr >= 12 ? "p" : "a"}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ position: "relative", flex: 1, height: 360, borderLeft: `1px solid ${C.border}` }}>
+              {Array.from({ length: 16 }).map((_, i) => (
+                <div key={i} style={{ position: "absolute", top: `${(i / 15) * 100}%`, left: 0, right: 0, borderTop: `1px dashed ${C.border}` }} />
+              ))}
+              {nowPct >= 0 && nowPct <= 100 && (
+                <div style={{ position: "absolute", top: `${nowPct}%`, left: 0, right: 0, height: 2, background: C.red }}>
+                  <div style={{ position: "absolute", left: -4, top: -3, width: 8, height: 8, borderRadius: 8, background: C.red }} />
+                </div>
+              )}
+              {timedItems.map((it) => {
+                const [h, m] = it.time.split(":").map(Number);
+                const min = h * 60 + m;
+                const pct = Math.max(0, Math.min(100, ((min - spineStart) / (spineEnd - spineStart)) * 100));
+                const color = it.kind === "exam" ? C.red : C.blue;
+                return (
+                  <div key={it.id} style={{ position: "absolute", top: `calc(${pct}% - 11px)`, left: 10, right: 6, background: color + "22", borderLeft: `3px solid ${color}`, borderRadius: 6, padding: "4px 8px", fontSize: 12.5 }}>
+                    <span style={{ fontWeight: 700 }}>{fmtTime(it.time)}</span> · {it.label}
+                  </div>
+                );
+              })}
+              {timedItems.length === 0 && (
+                <div style={{ position: "absolute", top: "45%", left: 10, color: C.mutedDark, fontSize: 12.5 }}>Nothing on the clock today.</div>
+              )}
+            </div>
+          </div>
+        </Card>
+
+        {/* stats + tasks */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <Card>
+              <div style={{ fontSize: 22, fontWeight: 800, fontFamily: mono }}>{todaysMeetings.length}</div>
+              <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>Meetings today</div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 22, fontWeight: 800, fontFamily: mono, color: nextExam ? C.red : C.text }}>
+                {nextExam ? daysUntil(nextExam.date) : "—"}
+              </div>
+              <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>
+                {nextExam ? `days to ${nextExam.subject}` : "No exams queued"}
+              </div>
+            </Card>
+          </div>
+
+          <Card style={{ flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: C.muted, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>Today's tasks</div>
+            <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+              <input value={newTask} onChange={e=>setNewTask(e.target.value)}
+                onKeyDown={e=>{ if(e.key==="Enter" && newTask.trim()){ addTask({ title: newTask.trim(), date: today }); setNewTask(""); } }}
+                placeholder="Add a task for today…"
+                style={{ flex: 1, background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 10px", color: C.text, fontSize: 13, fontFamily: "inherit", outline: "none" }} />
+              <Btn onClick={() => { if (newTask.trim()) { addTask({ title: newTask.trim(), date: today }); setNewTask(""); } }}><Plus size={14}/></Btn>
+            </div>
+            {todaysTasks.length === 0 ? (
+              <Empty icon={ListChecks} title="Nothing planned yet" hint="Add your first task above." />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {todaysTasks.map(t => (
+                  <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 4px", borderBottom: `1px solid ${C.border}` }}>
+                    <button onClick={() => updateTask(t.id, { done: !t.done })} style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
+                      {t.done ? <CheckCircle2 size={17} color={C.green} /> : <Circle size={17} color={C.mutedDark} />}
+                    </button>
+                    <span style={{ flex: 1, fontSize: 13.5, textDecoration: t.done ? "line-through" : "none", color: t.done ? C.mutedDark : C.text }}>{t.title}</span>
+                    <button onClick={() => deleteTask(t.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><Trash2 size={13} color={C.mutedDark} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Planner ----------
+function Planner({ data, addTask, updateTask, deleteTask }) {
+  const [view, setView] = useState("daily");
+  const [selDate, setSelDate] = useState(todayISO());
+  const [title, setTitle] = useState("");
+  const [priority, setPriority] = useState("med");
+  const [editingId, setEditingId] = useState(null);
+
+  const weekStart = startOfWeek(selDate);
+  const weekDates = Array.from({ length: 7 }, (_, i) => { const d = new Date(weekStart); d.setDate(d.getDate() + i); return d; });
+
+  const submit = () => {
+    if (!title.trim()) return;
+    if (editingId) { updateTask(editingId, { title: title.trim(), priority }); setEditingId(null); }
+    else addTask({ title: title.trim(), date: selDate, priority });
+    setTitle(""); setPriority("med");
+  };
+  const startEdit = (t) => { setEditingId(t.id); setTitle(t.title); setPriority(t.priority || "med"); };
+
+  const priorityColor = { high: C.red, med: C.amber, low: C.green };
+
+  const dayList = (dateISO) => data.tasks.filter(t => t.date === dateISO).sort((a,b)=> (a.done?1:0)-(b.done?1:0));
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
+        <div>
+          <h1 style={{ fontFamily: serif, fontSize: 26, margin: 0 }}>Planner</h1>
+          <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4 }}>Lay out what needs doing, day by day or week by week.</div>
+        </div>
+        <div style={{ display: "flex", gap: 6, background: C.panel, border: `1px solid ${C.border}`, borderRadius: 9, padding: 3 }}>
+          {["daily","weekly"].map(v => (
+            <button key={v} onClick={()=>setView(v)} style={{ padding: "6px 14px", borderRadius: 7, border: "none", cursor: "pointer",
+              background: view===v ? C.amber : "transparent", color: view===v ? "#161616" : C.muted, fontSize: 12.5, fontWeight: 700, fontFamily: "inherit", textTransform: "capitalize" }}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <Card style={{ marginTop: 20 }}>
+        <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+          <Input label="Task" value={title} onChange={e=>setTitle(e.target.value)} placeholder="e.g. Draft lit review outline" onKeyDown={e=>e.key==="Enter"&&submit()} />
+          {view === "daily" && <Input label="Date" type="date" value={selDate} onChange={e=>setSelDate(e.target.value)} style={{ maxWidth: 160 }} />}
+          <Select label="Priority" value={priority} onChange={e=>setPriority(e.target.value)}>
+            <option value="high">High</option>
+            <option value="med">Medium</option>
+            <option value="low">Low</option>
+          </Select>
+          <Btn onClick={submit}>{editingId ? <><Check size={14}/>Save</> : <><Plus size={14}/>Add</>}</Btn>
+          {editingId && <Btn variant="ghost" onClick={()=>{setEditingId(null);setTitle("");}}>Cancel</Btn>}
+        </div>
+      </Card>
+
+      {view === "daily" ? (
+        <Card style={{ marginTop: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+            <button onClick={() => { const d=new Date(selDate); d.setDate(d.getDate()-1); setSelDate(dISO(d)); }} style={{ background: "none", border: "none", cursor: "pointer" }}><ChevronLeft size={18} color={C.muted} /></button>
+            <div style={{ fontWeight: 700 }}>{fmtDateLong(selDate)}</div>
+            <button onClick={() => { const d=new Date(selDate); d.setDate(d.getDate()+1); setSelDate(dISO(d)); }} style={{ background: "none", border: "none", cursor: "pointer" }}><ChevronRight size={18} color={C.muted} /></button>
+          </div>
+          {dayList(selDate).length === 0 ? (
+            <Empty icon={ListChecks} title="No tasks for this day" hint="Add one using the form above." />
+          ) : dayList(selDate).map(t => (
+            <TaskRow key={t.id} t={t} updateTask={updateTask} deleteTask={deleteTask} startEdit={startEdit} priorityColor={priorityColor} />
+          ))}
+        </Card>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 10, marginTop: 16 }}>
+          {weekDates.map((d) => {
+            const iso = dISO(d);
+            const isToday = iso === todayISO();
+            return (
+              <Card key={iso} style={{ minHeight: 180, border: isToday ? `1px solid ${C.amber}77` : `1px solid ${C.border}`, padding: 10 }}>
+                <div style={{ fontSize: 11, color: C.mutedDark, fontFamily: mono }}>{WEEKDAYS[d.getDay()]}</div>
+                <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>{d.getDate()}</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                  {dayList(iso).map(t => (
+                    <div key={t.id} onClick={() => updateTask(t.id, { done: !t.done })} style={{ cursor: "pointer", fontSize: 11.5, padding: "4px 6px", borderRadius: 5, background: (priorityColor[t.priority]||C.amber)+"1c", borderLeft: `2px solid ${priorityColor[t.priority]||C.amber}`, textDecoration: t.done ? "line-through" : "none", color: t.done ? C.mutedDark : C.text }}>
+                      {t.title}
+                    </div>
+                  ))}
+                  {dayList(iso).length === 0 && <div style={{ fontSize: 11, color: C.mutedDark }}>—</div>}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+function TaskRow({ t, updateTask, deleteTask, startEdit, priorityColor }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 4px", borderBottom: `1px solid ${C.border}` }}>
+      <button onClick={() => updateTask(t.id, { done: !t.done })} style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
+        {t.done ? <CheckCircle2 size={17} color={C.green} /> : <Circle size={17} color={C.mutedDark} />}
+      </button>
+      <Pill color={priorityColor[t.priority] || C.amber}>{(t.priority||"med").toUpperCase()}</Pill>
+      <span style={{ flex: 1, fontSize: 13.5, textDecoration: t.done ? "line-through" : "none", color: t.done ? C.mutedDark : C.text }}>{t.title}</span>
+      <button onClick={() => startEdit(t)} style={{ background: "none", border: "none", cursor: "pointer" }}><Pencil size={13} color={C.mutedDark} /></button>
+      <button onClick={() => deleteTask(t.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><Trash2 size={13} color={C.mutedDark} /></button>
+    </div>
+  );
+}
+
+// ---------- Calendar ----------
+function CalendarView({ data }) {
+  const [cursor, setCursor] = useState(() => { const t = new Date(); return { y: t.getFullYear(), m: t.getMonth() }; });
+  const [sel, setSel] = useState(todayISO());
+  const weeks = monthMatrix(cursor.y, cursor.m);
+
+  const itemsFor = (iso) => [
+    ...data.meetings.filter(m => m.date === iso).map(m => ({ ...m, kind: "meeting", label: m.title })),
+    ...data.exams.filter(x => x.date === iso).map(x => ({ ...x, kind: "exam", label: x.subject })),
+    ...data.tasks.filter(t => t.date === iso).map(t => ({ ...t, kind: "task", label: t.title })),
+  ];
+  const kindColor = { meeting: C.blue, exam: C.red, task: C.amber };
+
+  return (
+    <div>
+      <h1 style={{ fontFamily: serif, fontSize: 26, margin: 0 }}>Calendar</h1>
+      <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4, marginBottom: 20 }}>Meetings, exams and tasks in one map.</div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "3fr 2fr", gap: 20 }}>
+        <Card>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+            <button onClick={() => setCursor(c => { const m = c.m - 1; return m < 0 ? { y: c.y-1, m: 11 } : { y: c.y, m }; })} style={{ background: "none", border: "none", cursor: "pointer" }}><ChevronLeft size={18} color={C.muted} /></button>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{MONTHS[cursor.m]} {cursor.y}</div>
+            <button onClick={() => setCursor(c => { const m = c.m + 1; return m > 11 ? { y: c.y+1, m: 0 } : { y: c.y, m }; })} style={{ background: "none", border: "none", cursor: "pointer" }}><ChevronRight size={18} color={C.muted} /></button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 4, fontSize: 10.5, color: C.mutedDark, marginBottom: 4, textAlign: "center" }}>
+            {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map(d => <div key={d}>{d}</div>)}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 4 }}>
+            {weeks.flat().map((d, i) => {
+              const iso = dISO(d);
+              const inMonth = d.getMonth() === cursor.m;
+              const items = itemsFor(iso);
+              const isSel = iso === sel;
+              return (
+                <button key={i} onClick={() => setSel(iso)} style={{
+                  aspectRatio: "1", borderRadius: 8, border: isSel ? `1px solid ${C.amber}` : `1px solid ${C.border}`,
+                  background: isSel ? C.amberDim : C.panelAlt, cursor: "pointer", padding: 4,
+                  display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start",
+                  opacity: inMonth ? 1 : 0.35, fontFamily: "inherit",
+                }}>
+                  <span style={{ fontSize: 11.5, color: iso===todayISO() ? C.amber : C.text, fontWeight: iso===todayISO() ? 800 : 500 }}>{d.getDate()}</span>
+                  <div style={{ display: "flex", gap: 2, marginTop: "auto", flexWrap: "wrap" }}>
+                    {items.slice(0,4).map((it,idx) => <span key={idx} style={{ width: 5, height: 5, borderRadius: 5, background: kindColor[it.kind] }} />)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+
+        <Card>
+          <div style={{ fontSize: 13, fontWeight: 700, color: C.muted, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>{fmtDateLong(sel)}</div>
+          {itemsFor(sel).length === 0 ? (
+            <Empty icon={CalendarDays} title="Nothing scheduled" hint="This day is wide open." />
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {itemsFor(sel).sort((a,b)=>(a.time||"").localeCompare(b.time||"")).map((it, idx) => (
+                <div key={idx} style={{ padding: "8px 10px", borderRadius: 8, background: kindColor[it.kind]+"18", borderLeft: `3px solid ${kindColor[it.kind]}` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 13, fontWeight: 700 }}>{it.label}</span>
+                    <Pill color={kindColor[it.kind]}>{it.kind}</Pill>
+                  </div>
+                  {it.time && <div style={{ fontSize: 12, color: C.muted, marginTop: 2, fontFamily: mono }}>{fmtTime(it.time)}</div>}
+                  {it.location && <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}><MapPin size={11} style={{ display:"inline", marginRight:4 }} />{it.location}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Meetings ----------
+function Meetings({ data, addMeeting, updateMeeting, deleteMeeting }) {
+  const empty = { title: "", date: todayISO(), time: "", duration: "30", location: "", notes: "" };
+  const [form, setForm] = useState(empty);
+  const [editingId, setEditingId] = useState(null);
+
+  const submit = () => {
+    if (!form.title.trim() || !form.date) return;
+    if (editingId) { updateMeeting(editingId, form); setEditingId(null); }
+    else addMeeting(form);
+    setForm(empty);
+  };
+  const startEdit = (m) => { setEditingId(m.id); setForm({ title:m.title, date:m.date, time:m.time||"", duration:m.duration||"30", location:m.location||"", notes:m.notes||"" }); };
+
+  const sorted = [...data.meetings].sort((a,b) => (a.date+((a.time)||"")).localeCompare(b.date+((b.time)||"")));
+  const upcoming = sorted.filter(m => daysUntil(m.date) >= 0);
+  const past = sorted.filter(m => daysUntil(m.date) < 0);
+
+  return (
+    <div>
+      <h1 style={{ fontFamily: serif, fontSize: 26, margin: 0 }}>Meetings</h1>
+      <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4, marginBottom: 20 }}>Schedule and track every sit-down.</div>
+
+      <Card>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>{editingId ? "Edit meeting" : "Schedule a meeting"}</div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+          <Input label="Title" value={form.title} onChange={e=>setForm(f=>({...f,title:e.target.value}))} placeholder="e.g. Advisor check-in" />
+          <Input label="Date" type="date" value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))} style={{ maxWidth: 160 }} />
+          <Input label="Time" type="time" value={form.time} onChange={e=>setForm(f=>({...f,time:e.target.value}))} style={{ maxWidth: 130 }} />
+          <Input label="Duration (min)" type="number" value={form.duration} onChange={e=>setForm(f=>({...f,duration:e.target.value}))} style={{ maxWidth: 110 }} />
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <Input label="Location / Link" value={form.location} onChange={e=>setForm(f=>({...f,location:e.target.value}))} placeholder="Room 204 or video link" />
+          <Input label="Notes" value={form.notes} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} placeholder="Agenda, attendees…" />
+        </div>
+        <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+          <Btn onClick={submit}>{editingId ? <><Check size={14}/>Save changes</> : <><Plus size={14}/>Schedule meeting</>}</Btn>
+          {editingId && <Btn variant="ghost" onClick={()=>{setEditingId(null); setForm(empty);}}>Cancel</Btn>}
+        </div>
+      </Card>
+
+      <div style={{ marginTop: 20 }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: C.muted, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>Upcoming</div>
+        {upcoming.length === 0 ? <Empty icon={Users} title="No meetings scheduled" hint="Use the form above to book your first one." /> : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {upcoming.map(m => <MeetingCard key={m.id} m={m} onEdit={startEdit} onDelete={deleteMeeting} />)}
+          </div>
+        )}
+      </div>
+      {past.length > 0 && (
+        <div style={{ marginTop: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: C.mutedDark, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>Past</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, opacity: 0.55 }}>
+            {past.map(m => <MeetingCard key={m.id} m={m} onEdit={startEdit} onDelete={deleteMeeting} />)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+function MeetingCard({ m, onEdit, onDelete }) {
+  return (
+    <Card style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+      <div>
+        <div style={{ fontWeight: 700, fontSize: 14.5 }}>{m.title}</div>
+        <div style={{ fontSize: 12.5, color: C.muted, marginTop: 4, display: "flex", gap: 14, flexWrap: "wrap" }}>
+          <span><Clock size={11} style={{ display:"inline", marginRight:4 }}/>{fmtDateLong(m.date)}{m.time ? ` · ${fmtTime(m.time)}` : ""}{m.duration ? ` (${m.duration}m)` : ""}</span>
+          {m.location && <span><MapPin size={11} style={{ display:"inline", marginRight:4 }}/>{m.location}</span>}
+        </div>
+        {m.notes && <div style={{ fontSize: 12.5, color: C.mutedDark, marginTop: 6 }}><StickyNote size={11} style={{ display:"inline", marginRight:4 }}/>{m.notes}</div>}
+      </div>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button onClick={()=>onEdit(m)} style={{ background: "none", border: "none", cursor: "pointer" }}><Pencil size={14} color={C.mutedDark} /></button>
+        <button onClick={()=>onDelete(m.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><Trash2 size={14} color={C.mutedDark} /></button>
+      </div>
+    </Card>
+  );
+}
+
+// ---------- Exams ----------
+function Exams({ data, addExam, updateExam, deleteExam }) {
+  const empty = { subject: "", date: todayISO(), time: "", location: "", notes: "" };
+  const [form, setForm] = useState(empty);
+  const [editingId, setEditingId] = useState(null);
+  const [checkInput, setCheckInput] = useState({});
+
+  const submit = () => {
+    if (!form.subject.trim() || !form.date) return;
+    if (editingId) { updateExam(editingId, form); setEditingId(null); }
+    else addExam(form);
+    setForm(empty);
+  };
+  const startEdit = (x) => { setEditingId(x.id); setForm({ subject:x.subject, date:x.date, time:x.time||"", location:x.location||"", notes:x.notes||"" }); };
+
+  const sorted = [...data.exams].sort((a,b)=>a.date.localeCompare(b.date));
+
+  const addChecklistItem = (exam) => {
+    const text = (checkInput[exam.id] || "").trim();
+    if (!text) return;
+    updateExam(exam.id, { checklist: [...(exam.checklist||[]), { id: uid(), text, done: false }] });
+    setCheckInput(s => ({ ...s, [exam.id]: "" }));
+  };
+  const toggleCheck = (exam, id) => updateExam(exam.id, { checklist: exam.checklist.map(c => c.id===id ? {...c, done: !c.done} : c) });
+  const removeCheck = (exam, id) => updateExam(exam.id, { checklist: exam.checklist.filter(c => c.id!==id) });
+
+  return (
+    <div>
+      <h1 style={{ fontFamily: serif, fontSize: 26, margin: 0 }}>Exams</h1>
+      <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4, marginBottom: 20 }}>Countdown, location and a study checklist for each one.</div>
+
+      <Card>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>{editingId ? "Edit exam" : "Add an exam"}</div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+          <Input label="Subject / Title" value={form.subject} onChange={e=>setForm(f=>({...f,subject:e.target.value}))} placeholder="e.g. Organic Chemistry Midterm" />
+          <Input label="Date" type="date" value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))} style={{ maxWidth: 160 }} />
+          <Input label="Time" type="time" value={form.time} onChange={e=>setForm(f=>({...f,time:e.target.value}))} style={{ maxWidth: 130 }} />
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <Input label="Location" value={form.location} onChange={e=>setForm(f=>({...f,location:e.target.value}))} placeholder="Hall B" />
+          <Input label="Notes" value={form.notes} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} placeholder="Chapters covered, format…" />
+        </div>
+        <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
+          <Btn onClick={submit} color={C.red}>{editingId ? <><Check size={14}/>Save changes</> : <><Plus size={14}/>Add exam</>}</Btn>
+          {editingId && <Btn variant="ghost" onClick={()=>{setEditingId(null); setForm(empty);}}>Cancel</Btn>}
+        </div>
+      </Card>
+
+      <div style={{ marginTop: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+        {sorted.length === 0 ? <Empty icon={GraduationCap} title="No exams logged" hint="Add one above, or import a syllabus PDF." /> : sorted.map(x => {
+          const dLeft = daysUntil(x.date);
+          const done = (x.checklist||[]).filter(c=>c.done).length;
+          const total = (x.checklist||[]).length;
+          return (
+            <Card key={x.id}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15 }}>{x.subject}</div>
+                  <div style={{ fontSize: 12.5, color: C.muted, marginTop: 4, display: "flex", gap: 14, flexWrap: "wrap" }}>
+                    <span>{fmtDateLong(x.date)}{x.time ? ` · ${fmtTime(x.time)}` : ""}</span>
+                    {x.location && <span><MapPin size={11} style={{ display:"inline", marginRight:4 }}/>{x.location}</span>}
+                  </div>
+                  {x.notes && <div style={{ fontSize: 12.5, color: C.mutedDark, marginTop: 6 }}>{x.notes}</div>}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ textAlign: "right" }}>
+                    <div style={{ fontFamily: mono, fontWeight: 800, fontSize: 20, color: dLeft < 0 ? C.mutedDark : dLeft <= 3 ? C.red : C.text }}>
+                      {dLeft < 0 ? "done" : dLeft}
+                    </div>
+                    {dLeft >= 0 && <div style={{ fontSize: 10.5, color: C.muted }}>days left</div>}
+                  </div>
+                  <button onClick={()=>startEdit(x)} style={{ background: "none", border: "none", cursor: "pointer" }}><Pencil size={14} color={C.mutedDark} /></button>
+                  <button onClick={()=>deleteExam(x.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><Trash2 size={14} color={C.mutedDark} /></button>
+                </div>
+              </div>
+
+              <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
+                <div style={{ fontSize: 11.5, color: C.muted, marginBottom: 6, textTransform: "uppercase", letterSpacing: 0.5 }}>
+                  Study checklist {total > 0 && `(${done}/${total})`}
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8 }}>
+                  {(x.checklist||[]).map(c => (
+                    <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <button onClick={()=>toggleCheck(x,c.id)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}>
+                        {c.done ? <CheckCircle2 size={15} color={C.green} /> : <Circle size={15} color={C.mutedDark} />}
+                      </button>
+                      <span style={{ flex: 1, fontSize: 13, textDecoration: c.done ? "line-through" : "none", color: c.done ? C.mutedDark : C.text }}>{c.text}</span>
+                      <button onClick={()=>removeCheck(x,c.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><X size={12} color={C.mutedDark} /></button>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input value={checkInput[x.id]||""} onChange={e=>setCheckInput(s=>({...s,[x.id]:e.target.value}))}
+                    onKeyDown={e=>e.key==="Enter" && addChecklistItem(x)}
+                    placeholder="Add a study item…"
+                    style={{ flex: 1, background: C.panelAlt, border: `1px solid ${C.border}`, borderRadius: 7, padding: "6px 9px", color: C.text, fontSize: 12.5, fontFamily: "inherit", outline: "none" }} />
+                  <Btn variant="outline" color={C.muted} onClick={()=>addChecklistItem(x)} style={{padding:"6px 10px"}}><Plus size={12}/></Btn>
+                </div>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Import PDF ----------
+function ImportPDF({ bulkImport }) {
+  const [status, setStatus] = useState("idle"); // idle | reading | done | error
+  const [fileName, setFileName] = useState("");
+  const [extracted, setExtracted] = useState([]);
+  const [errorMsg, setErrorMsg] = useState("");
+  const fileRef = useRef(null);
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    setFileName(file.name);
+    setStatus("reading");
+    setErrorMsg("");
+    setExtracted([]);
+    try {
+      const base64 = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result.split(",")[1]);
+        r.onerror = () => rej(new Error("Could not read file"));
+        r.readAsDataURL(file);
+      });
+
+      const year = new Date().getFullYear();
+      const prompt = `Analyze this PDF, which may be a syllabus, meeting invite, itinerary, or exam schedule. Extract every distinct date-bound item you can find: meetings, exams/tests, and any task-like deadlines. Return ONLY a raw JSON array (no markdown fences, no commentary) where each item has exactly these fields: "type" (one of "meeting", "exam", "task"), "title" (short string), "date" (YYYY-MM-DD; if only a month/day is given, assume the year ${year}), "time" (HH:MM 24-hour, or null if not specified), "location" (string or null), "notes" (short string or null). If you find nothing date-bound, return [].`;
+
+      const response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-6",
+          max_tokens: 1000,
+          messages: [{
+            role: "user",
+            content: [
+              { type: "document", source: { type: "base64", media_type: "application/pdf", data: base64 } },
+              { type: "text", text: prompt },
+            ],
+          }],
+        }),
+      });
+      const json = await response.json();
+      const textBlock = (json.content || []).map(b => b.text || "").join("\n").trim();
+      const cleaned = textBlock.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```\s*$/i, "").trim();
+      const items = JSON.parse(cleaned);
+      if (!Array.isArray(items) || items.length === 0) {
+        setStatus("done");
+        setExtracted([]);
+      } else {
+        setExtracted(items.map(it => ({ ...it, id: uid(), include: true })));
+        setStatus("done");
+      }
+    } catch (e) {
+      setStatus("error");
+      setErrorMsg("Couldn't read events out of that PDF. Try a clearer scan, or add the items by hand.");
+    }
+  };
+
+  const updateItem = (id, patch) => setExtracted(list => list.map(i => i.id===id ? {...i, ...patch} : i));
+  const removeItem = (id) => setExtracted(list => list.filter(i => i.id !== id));
+  const confirmImport = () => {
+    const chosen = extracted.filter(i => i.include);
+    bulkImport(chosen);
+    setExtracted([]);
+    setStatus("idle");
+    setFileName("");
+  };
+
+  const kindColor = { meeting: C.blue, exam: C.red, task: C.amber };
+
+  return (
+    <div>
+      <h1 style={{ fontFamily: serif, fontSize: 26, margin: 0 }}>Import from PDF</h1>
+      <div style={{ color: C.muted, fontSize: 13.5, marginTop: 4, marginBottom: 20 }}>Drop in a syllabus, invite, or schedule — it gets scanned into meetings, exams and tasks automatically.</div>
+
+      <Card>
+        <div
+          onDragOver={(e)=>e.preventDefault()}
+          onDrop={(e)=>{ e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleFile(f); }}
+          onClick={() => fileRef.current?.click()}
+          style={{ border: `1.5px dashed ${C.border}`, borderRadius: 10, padding: "34px 20px", textAlign: "center", cursor: "pointer" }}
+        >
+          <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e)=>handleFile(e.target.files[0])} />
+          {status === "reading" ? (
+            <div style={{ color: C.muted }}><Loader2 className="animate-spin" size={22} style={{ marginBottom: 8 }} /><div style={{fontSize:13.5}}>Scanning {fileName}…</div></div>
+          ) : (
+            <>
+              <Upload size={24} color={C.mutedDark} style={{ marginBottom: 8 }} />
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>Drop a PDF here, or click to browse</div>
+              <div style={{ fontSize: 12, color: C.mutedDark, marginTop: 3 }}>Syllabi, meeting invites, exam schedules — all fair game.</div>
+            </>
+          )}
+        </div>
+        {status === "error" && (
+          <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center", color: C.red, fontSize: 13 }}>
+            <AlertCircle size={15} /> {errorMsg}
+          </div>
+        )}
+      </Card>
+
+      {status === "done" && extracted.length === 0 && (
+        <div style={{ marginTop: 16 }}>
+          <Empty icon={FileText} title="No date-bound items found" hint={`We scanned ${fileName} but couldn't find any meetings, exams, or deadlines.`} />
+        </div>
+      )}
+
+      {extracted.length > 0 && (
+        <div style={{ marginTop: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: C.muted, marginBottom: 10, textTransform: "uppercase", letterSpacing: 0.6 }}>
+            Found {extracted.length} item{extracted.length!==1?"s":""} in {fileName} — review before adding
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {extracted.map(it => (
+              <Card key={it.id} style={{ opacity: it.include ? 1 : 0.5 }}>
+                <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                  <button onClick={()=>updateItem(it.id,{include:!it.include})} style={{ background: "none", border: "none", cursor: "pointer", marginTop: 2 }}>
+                    {it.include ? <CheckCircle2 size={17} color={C.green} /> : <Circle size={17} color={C.mutedDark} />}
+                  </button>
+                  <div style={{ flex: 1, display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    <Select label="Type" value={it.type} onChange={e=>updateItem(it.id,{type:e.target.value})} style={{ maxWidth: 110 }}>
+                      <option value="meeting">Meeting</option>
+                      <option value="exam">Exam</option>
+                      <option value="task">Task</option>
+                    </Select>
+                    <Input label="Title" value={it.title||""} onChange={e=>updateItem(it.id,{title:e.target.value})} />
+                    <Input label="Date" type="date" value={it.date||""} onChange={e=>updateItem(it.id,{date:e.target.value})} style={{ maxWidth: 150 }} />
+                    <Input label="Time" type="time" value={it.time||""} onChange={e=>updateItem(it.id,{time:e.target.value})} style={{ maxWidth: 120 }} />
+                    <Input label="Location" value={it.location||""} onChange={e=>updateItem(it.id,{location:e.target.value})} style={{ maxWidth: 160 }} />
+                  </div>
+                  <Pill color={kindColor[it.type]||C.muted}>{it.type}</Pill>
+                  <button onClick={()=>removeItem(it.id)} style={{ background: "none", border: "none", cursor: "pointer" }}><Trash2 size={14} color={C.mutedDark} /></button>
+                </div>
+              </Card>
+            ))}
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <Btn onClick={confirmImport}><Check size={14}/>Add selected to Almanac</Btn>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
