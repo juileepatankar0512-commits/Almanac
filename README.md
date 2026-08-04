@@ -1,7 +1,7 @@
 # Almanac
 # 🤖 Personal CTO Agent Almanac
 
-A personal AI-powered CTO designed to capture, organize, and accelerate technical decision-making.
+A personal AI-powered CTO designed to capture, organize, and accelerate technical decision-making.  
 
 ## Overview
 
