@@ -18,7 +18,7 @@ Rather than functioning as a chatbot, this project serves as an evolving technic
 * ⚙️ AI-assisted development workflows
 * 📝 Reusable templates and playbooks
 * 🔍 Centralized project context and references
-
+    
 ## Tech Stack
 
 * Python
